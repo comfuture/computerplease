@@ -4,6 +4,9 @@
 #   npx wrangler secret put ADMIN_TOKEN
 #   npx wrangler secret put AGENT_MODEL
 
+# Required. One plain OpenSSH public key, including its key type.
+AUTHORIZED_SSH_KEY=
+
 # Required. Base64 of the SSH gateway host *private* key
 # (the output of: base64 < .local/production/host).
 GATEWAY_HOST_KEY=

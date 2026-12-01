@@ -10,6 +10,7 @@ export interface Env {
 	ADMISSION: DurableObjectNamespace<Admission>;
 	ASSETS: Fetcher;
 	GATEWAY_HOST_KEY: string;
+	AUTHORIZED_SSH_KEY: string;
 	MITM_CA_KEY: string;
 	ADMIN_TOKEN?: string;
 	AI: Ai;

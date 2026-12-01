@@ -5,10 +5,12 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net"
 	"os"
+	"regexp"
 	"strings"
 	"syscall/js"
 	"time"
@@ -17,6 +19,7 @@ import (
 )
 
 var bridge js.Value
+var machineName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 // Go must yield to the JS event loop while Worker I/O is pending.
 func call(op string, args ...any) (js.Value, error) {
@@ -85,7 +88,7 @@ type window struct{ Cols, Rows, Width, Height uint32 }
 
 func (w window) valid() bool { return w.Cols > 0 && w.Rows > 0 && w.Cols <= 1000 && w.Rows <= 1000 }
 
-func session(ch ssh.Channel, requests <-chan *ssh.Request, fingerprint string) {
+func session(ch ssh.Channel, requests <-chan *ssh.Request, username string) {
 	defer ch.Close()
 	var term string
 	var size window
@@ -138,7 +141,7 @@ func session(ch ssh.Channel, requests <-chan *ssh.Request, fingerprint string) {
 					valid = ssh.Unmarshal(req.Payload, &cmd) == nil && len(cmd.Command) <= 32768 && !strings.ContainsRune(cmd.Command, 0)
 				}
 				if !started && valid {
-					_, err := call("start", fingerprint, req.Type, cmd.Command, pty, term, int(size.Cols), int(size.Rows))
+					_, err := call("start", username, req.Type, cmd.Command, pty, term, int(size.Cols), int(size.Rows))
 					if err != nil {
 						req.Reply(true, nil)
 						io.WriteString(ch.Stderr(), err.Error()+"\r\n")
@@ -176,14 +179,21 @@ func main() {
 	if err != nil {
 		return
 	}
+	authorizedKey, _, options, rest, err := ssh.ParseAuthorizedKey([]byte(bridge.Get("authorizedKey").String()))
+	if err != nil || len(options) != 0 || len(bytes.TrimSpace(rest)) != 0 {
+		return
+	}
 	config := &ssh.ServerConfig{
 		MaxAuthTries: 4, ServerVersion: "SSH-2.0-Unkernel",
 		PublicKeyAuthAlgorithms: ssh.SupportedAlgorithms().PublicKeyAuths,
-		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			if _, cert := key.(*ssh.Certificate); cert {
 				return nil, errors.New("use a plain public key")
 			}
-			return &ssh.Permissions{Extensions: map[string]string{"fingerprint": ssh.FingerprintSHA256(key)}}, nil
+			if !machineName.MatchString(meta.User()) || !bytes.Equal(key.Marshal(), authorizedKey.Marshal()) {
+				return nil, errors.New("access denied")
+			}
+			return nil, nil
 		},
 	}
 	config.AddHostKey(signer)
@@ -194,7 +204,6 @@ func main() {
 	defer conn.Close()
 	// NewServerConn has now checked the signature over this session's SSH
 	// exchange. A public-key probe alone never returns a ServerConn.
-	fingerprint := conn.Permissions.Extensions["fingerprint"]
 	if _, err = call("authenticated"); err != nil {
 		return
 	}
@@ -218,7 +227,7 @@ func main() {
 				return
 			}
 			used = true
-			go func() { defer close(finished); session(ch, reqs, fingerprint) }()
+			go func() { defer close(finished); session(ch, reqs, conn.User()) }()
 		}
 	}
 }

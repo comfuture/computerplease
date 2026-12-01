@@ -18,13 +18,15 @@ os.chdir(worker)
 proof = Path(".local/multitenant")
 proof.mkdir(parents=True, exist_ok=True)
 proof.chmod(0o700)
-host = (proof / "host.pub").read_text().split()
+host = Path(".local/production/host.pub").read_text().split()
 known = proof / "known_hosts"
 known.write_text(f"box-local {host[0]} {host[1]}\n")
 state = proof / "proof.json"
 
-def ssh_args(key, command=None, *, ws=False, tty=False, user="box"):
-    options = ["ssh", "-tt" if tty else "-T", "-p", "2222", "-i", str(proof / key),
+identity = Path(os.environ.get("TEST_SSH_IDENTITY", "~/.ssh/id_ed25519")).expanduser()
+
+def ssh_args(user, command=None, *, ws=False, tty=False, key=identity):
+    options = ["ssh", "-tt" if tty else "-T", "-p", "2222", "-i", str(key),
                "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
                "-o", "ConnectTimeout=15", "-o", "StrictHostKeyChecking=yes",
                "-o", "HostKeyAlias=box-local", "-o", f"UserKnownHostsFile={known}"]
@@ -35,8 +37,8 @@ def ssh_args(key, command=None, *, ws=False, tty=False, user="box"):
         options += [command]
     return options
 
-def connect(key, command=None, *, data=b"", **kwargs):
-    return subprocess.run(ssh_args(key, command, **kwargs), input=data, capture_output=True, timeout=120)
+def connect(user, command=None, *, data=b"", **kwargs):
+    return subprocess.run(ssh_args(user, command, **kwargs), input=data, capture_output=True, timeout=120)
 
 if args.phase == "limits":
     # Hold both shell slots until each competing SSH client receives its
@@ -51,11 +53,11 @@ if args.phase == "limits":
                 selector.register(proc.stdout, selectors.EVENT_READ)
                 if not selector.select(30) or proc.stdout.readline() != b"ready\n":
                     raise SystemExit("Could not hold two SSH sessions")
-        for key, expected in (("a", b"already has two sessions"), ("b", b"running another machine")):
-            result = connect(key, "echo unexpected")
+        for username, expected in (("a", b"already has two sessions"), ("b", b"running another machine")):
+            result = connect(username, "echo unexpected")
             if result.returncode != 75 or expected not in result.stderr or result.stdout:
-                raise SystemExit(f"Capacity check failed for key {key}: status {result.returncode}")
-            print(f"key {key}, exit {result.returncode}: {result.stderr.decode().strip()}", flush=True)
+                raise SystemExit(f"Capacity check failed for {username}: status {result.returncode}")
+            print(f"{username}, exit {result.returncode}: {result.stderr.decode().strip()}", flush=True)
     finally:
         for proc in holders:
             try:
@@ -66,7 +68,7 @@ if args.phase == "limits":
     result = connect("b", "codex --version")
     if result.returncode or b"codex-cli" not in result.stdout:
         raise SystemExit("Kernel slot was not released after logout")
-    print("key b after logout:", result.stdout.decode().strip())
+    print("b after logout:", result.stdout.decode().strip())
     raise SystemExit(0)
 
 if args.phase == "device":
@@ -106,42 +108,46 @@ if args.phase == "device":
 
 if args.phase == "before":
     record = {"run": uuid.uuid4().hex, "boots": {}}
-    for key, kind in (("a", "ed25519"), ("b", "ecdsa")):
-        if not (proof / key).exists():
-            subprocess.run(["ssh-keygen", "-q", "-t", kind, "-N", "", "-f", str(proof / key)], check=True)
+    unknown = proof / "unregistered"
+    if not unknown.exists():
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(unknown)], check=True)
+    for username, key in (("a", unknown), ("Bad.Name", identity)):
+        result = connect(username, "true", key=key)
+        if result.returncode != 255 or b"Permission denied" not in result.stderr:
+            raise SystemExit(f"Expected authentication rejection for {username}: {result.stderr!r}")
+
 else:
     record = json.loads(state.read_text())
 
-for key, other in (("a", "b"), ("b", "a")):
+for username, other in (("a", "b"), ("b", "a")):
     directory = shlex.quote(".demo-proof-" + record["run"])
-    setup = f"mkdir -p {directory}; echo tenant-{key} > {directory}/{key}; sync" if args.phase == "before" else ":"
+    setup = f"mkdir -p {directory}; echo tenant-{username} > {directory}/{username}; sync" if args.phase == "before" else ":"
     command = f"""set -eu
 {setup}
-test "$(cat {directory}/{key})" = tenant-{key}
+test "$(cat {directory}/{username})" = tenant-{username}
 test ! -e {directory}/{other}
 cat /proc/sys/kernel/random/boot_id
-cat {directory}/{key}
+cat {directory}/{username}
 echo peer-marker-absent
 codex --version
 /opt/codex/codex-resources/bwrap --version
 """
-    # Swap transport and username after the restart to exercise key-only routing.
-    result = connect(key, command, ws=(key == ("b" if args.phase == "before" else "a")),
-                     user="box" if args.phase == "before" else "scratch")
+    # Reopen the same username on the other transport after restart.
+    result = connect(username, command, ws=(username == ("b" if args.phase == "before" else "a")))
     if result.returncode:
-        raise SystemExit(f"Key {key} failed ({result.returncode}): {result.stderr.decode()}")
+        raise SystemExit(f"Machine {username} failed ({result.returncode}): {result.stderr.decode()}")
     lines = result.stdout.decode().splitlines()
     boot = str(uuid.UUID(lines[0]))
     if args.phase == "before":
-        record["boots"][key] = boot
-    elif record["boots"][key] == boot:
-        raise SystemExit(f"Key {key} returned the old boot ID")
-    print(f"key {key} ({args.phase})", *lines, sep="\n", flush=True)
+        record["boots"][username] = boot
+    elif record["boots"][username] == boot:
+        raise SystemExit(f"Machine {username} returned the old boot ID")
+    print(f"machine {username} ({args.phase})", *lines, sep="\n", flush=True)
 
 if args.phase == "before":
     state.write_text(json.dumps(record))
     result = connect("a", tty=True, data=b'echo "Bash $BASH_VERSION"\nexit\n')
     text = result.stdout.decode()
-    if result.returncode or "same persistent disk" not in text or "codex login --device-auth" not in text or not re.search(r"Bash [0-9]", text):
+    if result.returncode or "same persistent disk" not in text or not re.search(r"Bash [0-9]", text):
         raise SystemExit("Interactive login check failed")
     print(*[line for line in text.splitlines() if line.startswith(("Welcome", "Codex", "Bash "))], sep="\n")
