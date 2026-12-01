@@ -43,7 +43,7 @@ Codex is also on the program volume if you bring your own OpenAI API key. A sign
 
 Workers [`connect()`](https://developers.cloudflare.com/workers/runtime-apis/tcp-sockets/#troubleshooting) cannot open sockets to Cloudflare IP ranges. For those destinations only, the Worker terminates TLS 1.3 with a small demo CA, then uses `fetch()`. The CA cert is installed in the guest at `/etc/ssl/computerplease-ca.pem`. Everything else uses a normal outbound socket, and the guest does its own TLS.
 
-If you deploy your own copy, generate a CA with `scripts/gen-mitm-ca.sh` and put the private key in the `MITM_CA_KEY` Worker secret. Don’t reuse the demo CA.
+If you deploy your own copy, generate a CA with `scripts/gen-mitm-ca.sh` and put the private key in the `MITM_CA_KEY` Worker secret. Don’t reuse the demo CA. Check the generated public certificate with `go run ./scripts/check-mitm-ca.go` before deploying.
 
 ## Limits
 
