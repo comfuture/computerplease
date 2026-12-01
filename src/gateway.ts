@@ -5,7 +5,7 @@ import type { Env } from "./index";
 import type { GuestSession, ShellOptions } from "./tenant";
 
 const publicErrors = new Map([
-	["Admission denied", "New-machine quota reached. Registered keys can still reconnect."],
+	["Admission denied", "New-machine quota reached. Existing machines can still reconnect."],
 	["Demo kernel busy", "The demo is running another machine. Try again after its last session closes."],
 	["Demo kernel queue full", "The demo startup queue is full. Try again shortly."],
 	["Machine session limit reached", "This machine already has two sessions. Close one and reconnect."],
@@ -40,7 +40,7 @@ interface Wire {
 }
 
 export async function serve(wire: Wire, env: Env, source: string) {
-	if (transports.size >= 4 || !env.GATEWAY_HOST_KEY) { await wire.close(); return; }
+	if (transports.size >= 4 || !env.GATEWAY_HOST_KEY || !env.AUTHORIZED_SSH_KEY) { await wire.close(); return; }
 	const id = crypto.randomUUID();
 	const raw = wire.readable.getReader();
 	const output = wire.writable.getWriter();
@@ -67,16 +67,16 @@ export async function serve(wire: Wire, env: Env, source: string) {
 			clearTimeout(deadline);
 			deadline = setTimeout(stop, 30_000); // Signed in, but no session requested.
 		},
-		async start(fingerprint: string, kind: ShellOptions["kind"], command: string, pty: boolean, term: string, cols: number, rows: number) {
-			const admitted = await env.ADMISSION.getByName("demo").admit(fingerprint, source);
+		async start(username: string, kind: ShellOptions["kind"], command: string, pty: boolean, term: string, cols: number, rows: number) {
+			const admitted = await env.ADMISSION.getByName("demo").admit(username, source);
 			if (!admitted || stopped) throw new Error("Admission denied");
 			clearTimeout(deadline);
 			deadline = setTimeout(stop, 120_000); // Bounded first-boot release preparation.
-			let vm = env.VM.get(env.VM.idFromName(fingerprint));
+			let vm = env.VM.get(env.VM.idFromName(username));
 			if (await vm.fillPrograms()) {
 				// Boot from a fresh object after the 133 MB cache fill (tenant.ts).
 				await vm.restart().catch(() => {});
-				vm = env.VM.get(env.VM.idFromName(fingerprint));
+				vm = env.VM.get(env.VM.idFromName(username));
 			}
 			const options = { kind, command, pty, term, cols, rows };
 			let opened;
@@ -90,7 +90,7 @@ export async function serve(wire: Wire, env: Env, source: string) {
 				// reconnect. Errors with a public meaning are not retried.
 				if (stopped || publicErrors.has(String((error as Error)?.message))) throw error;
 				console.log(`[boot] retrying open: ${(error as Error)?.message}`);
-				vm = env.VM.get(env.VM.idFromName(fingerprint));
+				vm = env.VM.get(env.VM.idFromName(username));
 				opened = await vm.open(options);
 			}
 			if (stopped) {
@@ -108,6 +108,7 @@ export async function serve(wire: Wire, env: Env, source: string) {
 		status: () => session!.status(),
 	};
 	transports.set(id, {
+		authorizedKey: env.AUTHORIZED_SSH_KEY,
 		hostKey: atob(env.GATEWAY_HOST_KEY),
 		invoke(op: string, args: any[] | null, reply: Function) {
 			Promise.resolve().then(() => methods[op](...(args ?? []))).then(

@@ -1,6 +1,6 @@
 import type { Env } from "./index";
 
-const FINGERPRINT = /^SHA256:[A-Za-z0-9+/]+=*$/;
+const MACHINE_NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 
 function authorized(request: Request, secret?: string) {
 	if (!secret) return false;
@@ -25,14 +25,14 @@ export async function adminResponse(request: Request, env: Env) {
 		});
 	}
 	if (path === "/admin/tenants" && request.method === "DELETE") {
-		const body = await request.json<{ fingerprint?: unknown }>().catch(() => ({}));
-		const fingerprint = typeof body.fingerprint === "string" ? body.fingerprint.trim() : "";
-		if (!FINGERPRINT.test(fingerprint)) {
-			return Response.json({ error: "A SHA256 fingerprint is required" }, { status: 400 });
+		const body = await request.json<{ username?: unknown } | null>().catch(() => null);
+		const username = typeof body?.username === "string" ? body.username : "";
+		if (!MACHINE_NAME.test(username)) {
+			return Response.json({ error: "A valid machine username is required" }, { status: 400 });
 		}
-		await env.VM.get(env.VM.idFromName(fingerprint)).wipe();
-		const result = await env.ADMISSION.getByName("demo").remove(fingerprint);
-		return Response.json({ fingerprint, wiped: true, ...result }, {
+		await env.VM.get(env.VM.idFromName(username)).wipe();
+		const result = await env.ADMISSION.getByName("demo").remove(username);
+		return Response.json({ username, wiped: true, ...result }, {
 			headers: { "Cache-Control": "no-store" },
 		});
 	}

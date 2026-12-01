@@ -20,7 +20,7 @@ import type { HostCommandContext, Subprocess } from "unkernel/web";
 import type { HostCommandFactory, HostTools } from "./bridge";
 
 export const DEFAULT_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
-const PROMPTS_PER_HOUR = 30;   // per tenant (SSH key)
+const PROMPTS_PER_HOUR = 30;   // per named machine
 const PROMPTS_PER_DAY = 150;
 const MAX_TURNS = 16;          // tool rounds per prompt, so <= 17 model calls each
 const TOOL_OUTPUT_BYTES = 12_000;  // what the model sees from one tool call
@@ -329,7 +329,7 @@ class GuestAgent {
 		return defineExtension({
 			name: "computerplease",
 			sections: [section("preamble", (input: any) => [
-				"You are `agent`, a concise coding agent running inside the user's own small Linux computer at computerplease.dev.",
+				"You are `agent`, a concise coding agent running inside the user's own small Linux computer.",
 				"The computer is an Alpine Linux (aarch64, musl, BusyBox + bash) VM running in a Cloudflare Durable Object via unkernel. It has 64 MiB of RAM and an emulated CPU, so commands are slower than usual: keep them small, avoid huge builds.",
 				"Use the tools to act on the machine: bash, read, write, edit, ls, grep. They run as the user who launched you, in their current directory. Files persist across reconnects.",
 				"The user is not root. Outbound HTTP(S) works for most sites. If a tool (like python3) is missing, say so and suggest an alternative such as sh/awk, rather than looping.",

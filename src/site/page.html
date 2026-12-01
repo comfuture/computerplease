@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f7f8f5">
-  <meta name="description" content="A small Linux computer. It opens with your SSH key. Same key, same disk.">
-  <title>Computer, please. — computerplease.dev</title>
+  <meta name="description" content="A small Linux computer. It opens with your SSH key. One persistent disk per SSH username.">
+  <title>Computer, please. — sandbox.changkyun.kim</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23ef762d' d='M2 2h20v15H2zM9 17h6v3h4v2H5v-2h4z'/%3E%3Cpath fill='%23262c2a' d='M5 5h14v9H5z'/%3E%3Cpath fill='%23f4d0a3' d='M7 8h2v2H7zm2 2h2v2H9z'/%3E%3C/svg%3E">
   <link rel="preload" href="/site/dm-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/site/page.css">
@@ -25,7 +25,7 @@
   </svg>
   <a class="skip" href="#main">Skip to content</a>
   <header class="mast"><div class="wrap mast-inner">
-    <a class="brand" href="/" aria-label="computerplease.dev home"><svg aria-hidden="true"><use href="#pc"/></svg>computerplease<span>.dev</span></a>
+    <a class="brand" href="/" aria-label="sandbox.changkyun.kim home"><svg aria-hidden="true"><use href="#pc"/></svg>sandbox<span>.changkyun.kim</span></a>
     <a class="nav-link" href="#how">How it works <svg aria-hidden="true"><use href="#arrow-down"/></svg></a>
   </div></header>
 
@@ -35,11 +35,11 @@
         <h1 id="title">Computer,<br>please<span>.</span></h1>
         <p class="lead">A small Linux computer.<br>It opens with your SSH key.</p>
         <div class="command">
-          <code id="command"><span>ssh</span> ssh.computerplease.dev</code>
+          <code id="command"><span>ssh</span> acme@sandbox.changkyun.kim</code>
           <button type="button" id="copy-command" aria-label="Copy SSH command"><svg aria-hidden="true"><use href="#copy"/></svg><span>Copy</span></button>
         </div>
-        <p class="helper" id="copy-helper">That’s the whole signup. Any username works. Port 22.</p>
-        <p class="nokey">No key? Run <span class="nokey-cmd"><code id="keygen">ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 -N ""</code><button type="button" id="copy-keygen" aria-label="Copy ssh-keygen command"><svg aria-hidden="true"><use href="#copy"/></svg></button></span> first.</p>
+        <p class="helper" id="copy-helper">Use a registered key and configure the WebSocket proxy from the README.</p>
+        <p class="nokey"><a href="https://github.com/comfuture/computerplease/tree/feat/named-sandboxes#ssh-client-setup">SSH client setup</a></p>
         <span class="sr-only" id="copy-status" role="status"></span>
       </div>
 
@@ -51,9 +51,9 @@
           <img id="machine" width="244" height="186" src="/site/machine-a.png" alt="Beige pixel-art PC with a green CRT, keyboard, and a brass key in the case. The key tag reads id_ed25519." fetchpriority="high">
         </div>
         <figcaption class="controls">
-          <div class="key-group" role="group" aria-label="Preview a machine by SSH key">
-            <button type="button" data-key="a" aria-pressed="true"><svg aria-hidden="true"><use href="#key"/></svg>Key A</button>
-            <button type="button" data-key="b" aria-pressed="false"><svg aria-hidden="true"><use href="#key"/></svg>Key B</button>
+          <div class="key-group" role="group" aria-label="Preview a machine by username">
+            <button type="button" data-key="a" aria-pressed="true"><svg aria-hidden="true"><use href="#key"/></svg>acme</button>
+            <button type="button" data-key="b" aria-pressed="false"><svg aria-hidden="true"><use href="#key"/></svg>scratch</button>
           </div>
           <span class="disk-state" aria-live="polite" aria-atomic="true"><span class="led" aria-hidden="true"></span><span id="disk-name">Disk A</span><span class="file" id="file-name">notes.txt</span></span>
         </figcaption>
@@ -63,14 +63,14 @@
     <section id="how" class="details" aria-labelledby="details-title">
       <h2 id="details-title">How it works<span>.</span></h2>
       <ol class="path" aria-label="Architecture from SSH to persistent storage">
-        <li><svg aria-hidden="true"><use href="#terminal"/></svg><code>SSH :22</code></li>
-        <li><svg aria-hidden="true"><use href="#cloud"/></svg><span>Spectrum</span></li>
-        <li><svg aria-hidden="true"><use href="#code"/></svg><span>Worker <code>connect()</code></span></li>
+        <li><svg aria-hidden="true"><use href="#terminal"/></svg><code>SSH</code></li>
+        <li><svg aria-hidden="true"><use href="#cloud"/></svg><span>WebSocket</span></li>
+        <li><svg aria-hidden="true"><use href="#code"/></svg><span>Worker <code>/ws</code></span></li>
         <li><svg aria-hidden="true"><use href="#cube"/></svg><span>Durable Object <small>[unkernel + kwemu]</small></span></li>
         <li><svg aria-hidden="true"><use href="#database"/></svg><span>SQLite</span></li>
       </ol>
       <div class="notes">
-        <article><h3>Your key is the key.</h3><p>The Worker verifies your SSH key. Its fingerprint picks your private machine. Come back with the same key and your files are still there. A different key gets a separate disk. Share the private key and you share the machine.</p></article>
+        <article><h3>One disk per username.</h3><p>The Worker authenticates your registered SSH key. The username selects a machine. Reconnect as acme to open its disk, or use scratch to start a separate machine.</p></article>
         <article><h3>Inside the box.</h3><p><a href="https://github.com/pithings/unkernel">unkernel</a> runs Linux compiled to WebAssembly in a <a href="https://developers.cloudflare.com/durable-objects/">Cloudflare Durable Object</a>. <code>kwemu</code> emulates aarch64. You get Alpine, Bash, and outbound internet. SQLite keeps the disk.</p></article>
         <article class="agent"><h3>Ask the computer.</h3><p>A coding agent runs on <a href="https://developers.cloudflare.com/workers-ai/">Workers AI</a> in the same Durable Object, outside the VM. In the guest it’s just a command. It runs Bash and edits files as you, in your directory.</p><pre><code>agent "create hello.py that prints the date and run it"
 agent -c "now make it print UTC"</code></pre><p>No API key. The model and its credentials never enter the VM. 30 prompts an hour, 150 a day per machine. Codex is installed too; bring an OpenAI API key.</p></article>
@@ -100,7 +100,7 @@ agent -c "now make it print UTC"</code></pre><p>No API key. The model and its cr
 
     const status = document.querySelector('#copy-status');
     const helper = document.querySelector('#copy-helper');
-    const helperDefault = 'That’s the whole signup. Any username works. Port 22.';
+    const helperDefault = 'Use a registered key and configure the WebSocket proxy from the README.';
 
     function bindCopy(button, source, copiedMessage, failedMessage) {
       const label = button.querySelector('span');
@@ -142,12 +142,6 @@ agent -c "now make it print UTC"</code></pre><p>No API key. The model and its cr
       document.querySelector('#copy-command'),
       '#command',
       'SSH command copied.',
-      'Command selected. Use your device’s Copy action.'
-    );
-    bindCopy(
-      document.querySelector('#copy-keygen'),
-      '#keygen',
-      'ssh-keygen command copied.',
       'Command selected. Use your device’s Copy action.'
     );
   </script>

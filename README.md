@@ -1,23 +1,30 @@
-# computerplease.dev
+# Named Alpine sandboxes
 
-`ssh ssh.computerplease.dev`
+`ssh acme@sandbox.changkyun.kim` opens the persistent Alpine VM named `acme`. Use the same key with another username to open a separate VM. Each SSH username selects a Durable Object with its own SQLite-backed disk. The guest shell runs as the image's existing user. The SSH username is a machine name.
 
-That’s a persistent Alpine Linux VM, keyed to your SSH key, running inside a Cloudflare Durable Object. The kernel is [unkernel](https://github.com/pithings/unkernel) (by [pi0](https://github.com/pi0)): Linux compiled to WebAssembly, with `kwemu` emulating aarch64. The disk is a SQLite-backed ext4 overlay, so your files are still there after the object hibernates.
+Only the key registered in the `AUTHORIZED_SSH_KEY` Worker secret can open machines. Use a plain OpenSSH public key (one line, as in `~/.ssh/id_ed25519.pub`). Machine names are 1–32 lowercase ASCII letters, digits, hyphens or underscores, starting with a letter. Rotating the registered key preserves the named disks and grants the new key access to all of them.
 
-A different SSH key gets a different machine. The published host fingerprint for the live demo is `SHA256:7KXGk5GEQX6PiB6rnEeHwavlYdyJki1WfezYlON99Mk`.
+## SSH client setup
 
-It’s a toy. It might vanish.
+The `sandbox.changkyun.kim` deployment carries SSH over the Worker's HTTPS WebSocket endpoint. Install Node 24+, clone this fork, run `npm ci` in the checkout, and add this host to `~/.ssh/config`. Adjust the path to the checkout and the identity if needed.
+
+```sshconfig
+Host sandbox.changkyun.kim
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+    ProxyCommand node ~/Project/computerplease/scripts/ssh-proxy.mjs wss://sandbox.changkyun.kim/ws
+```
+
+The SSH host key fingerprint of this deployment is `SHA256:ukIVEJzD9E+xdvJSrAfIe5Jev7W6E0NUFpcJEQHDems` (Ed25519).
+
+```sh
+ssh acme@sandbox.changkyun.kim
+ssh scratch@sandbox.changkyun.kim
+```
 
 ## How the path works
 
-```
-Spectrum TCP :22
-  → Worker (SSH gateway, Go compiled to wasm)
-    → Durable Object (unkernel + kwemu, Alpine)
-      → SQLite (persistent disk)
-```
-
-[Spectrum](https://developers.cloudflare.com/spectrum/how-to/route-tcp-traffic-to-a-worker/) accepts raw TCP on `ssh.computerplease.dev:22` and hands it to this Worker. The Worker’s `connect()` handler speaks SSH, verifies the client key, and sends the session to `VM.idFromName(fingerprint)`. That Durable Object boots a 64 MiB guest with a 128 MiB disk. There is also a WebSocket fallback at `/ws` for when raw TCP isn’t available (`scripts/ssh-proxy.mjs`).
+The gateway authenticates the SSH signature, admits the requested username, and opens `VM.idFromName(username)`. Each VM runs [unkernel](https://github.com/pithings/unkernel), a Linux kernel compiled to WebAssembly, and emulates aarch64 with kwemu. The guest has 64 MiB of RAM and a 128 MiB persistent disk.
 
 ## The `agent` command
 
@@ -45,7 +52,7 @@ If you deploy your own copy, generate a CA with `scripts/gen-mitm-ca.sh` and put
 | Guest memory | 64 MiB |
 | Tenant disk | 128 MiB logical (about 101 MiB free at first boot) |
 | Sessions | Two per VM |
-| New machines | 4 verified new keys per source IP per hour, 500 machines total |
+| New machines | 4 new machine names per source IP per hour, 500 machines total |
 | Session time | 15 s to authenticate, 30 s to request a session, 2 minutes for first boot, 15 minutes idle, 1 hour lifetime |
 | `agent` | 30 prompts/hour and 150/day per machine, 16 tool turns per prompt, 12 KB of tool output, 60 s default / 300 s max command timeout |
 | Egress | Public IPv4 TCP ports 80 and 443, capped concurrent guest sockets |
@@ -66,8 +73,8 @@ mkdir -p .local/production
 test -f .local/production/host || ssh-keygen -q -t ed25519 -N '' -C local-demo-host -f .local/production/host
 scripts/gen-mitm-ca.sh
 cp .dev.vars.example .dev.vars
-# Put the base64 host private key and the PKCS#8 CA key into .dev.vars
-# (GATEWAY_HOST_KEY and MITM_CA_KEY). See .dev.vars.example.
+# Set AUTHORIZED_SSH_KEY, GATEWAY_HOST_KEY and MITM_CA_KEY in .dev.vars.
+# See .dev.vars.example.
 npm run dev -- --ip 127.0.0.1 --port 8799
 ```
 
@@ -79,11 +86,11 @@ ssh -p 2222 -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes \
   user@127.0.0.1
 ```
 
-`scripts/verify-tenants.py` is a local two-key smoke test against that Wrangler process.
+For the local smoke test, set `AUTHORIZED_SSH_KEY` to your test key's public half. Set `TEST_SSH_IDENTITY` to its private-key path (defaults to `~/.ssh/id_ed25519`). Run `python3 scripts/verify-tenants.py before`, restart Wrangler with the same state, then run it with `after`. The test exercises two named disks, both transports, and rejection of an unregistered key.
 
 ## Deploy
 
-1. Use a Workers Paid account with SQLite Durable Objects, and a zone that can run a [Spectrum TCP app pointing at a Worker](https://developers.cloudflare.com/spectrum/how-to/route-tcp-traffic-to-a-worker/). Change the `computerplease.dev` route in `wrangler.jsonc` to your domain.
+1. Use a Workers Paid account with SQLite Durable Objects and a Workers custom domain. Set the hostname in `wrangler.jsonc` for your deployment.
 2. Build the guest image, then `npm ci`, `npm run prepare:demo`, and `npm run dry-run`.
 3. Generate an SSH host key and a MITM CA. Upload them as Worker secrets. Don’t put either private key in the repo.
 
@@ -93,19 +100,20 @@ ssh -p 2222 -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes \
    test -f .local/production/host || ssh-keygen -q -t ed25519 -N '' -C box-gateway -f .local/production/host
    ssh-keygen -lf .local/production/host.pub   # publish this fingerprint
    scripts/gen-mitm-ca.sh
-   npx wrangler secret put GATEWAY_HOST_KEY   # paste: base64 < .local/production/host
+   npx wrangler secret put AUTHORIZED_SSH_KEY < ~/.ssh/id_ed25519.pub
+   base64 < .local/production/host | npx wrangler secret put GATEWAY_HOST_KEY
    npx wrangler secret put MITM_CA_KEY        # paste the contents of src/certs/ca.pkcs8.pem
    npx wrangler secret put ADMIN_TOKEN        # optional, for /admin/*
    npm run deploy
    ```
 
-4. In the zone dashboard: **Spectrum → Create an Application → Workers (tcp)**. Subdomain `ssh`, edge port `22`, origin Worker `computerplease`. Leave edge TLS off. Spectrum passes SSH through to the Worker’s `connect()` handler. Port 2222 in `wrangler.jsonc` is only the local listener.
+4. Configure your OpenSSH client as above. For public TCP port 22, [Spectrum with a Worker origin](https://developers.cloudflare.com/spectrum/how-to/route-tcp-traffic-to-a-worker/) requires an eligible zone plan. The local TCP listener uses port 2222.
 
-`ADMIN_TOKEN`, if set, authorizes `GET`/`DELETE /admin/tenants`. The token is a Worker secret; this repo never contains one.
+`ADMIN_TOKEN`, if set, authorizes `GET`/`DELETE /admin/tenants`. For DELETE, supply a JSON body such as `{"username":"acme"}` to erase that machine.
 
 ## Rebuild the Alpine image
 
-`image/alpine-ssh.erofs` is a build artifact you produce; it is not in this repo. To build it, you need Linux with Node 24, Zig 0.16, and the [unkernel distro build tools](https://github.com/pithings/unkernel/blob/df6d726/guest/README.md). The patch adds dropbear, bash, and `kw-sshd` to Alpine. The pinned npm package supplies the base kernel used to run Alpine’s package installer, and APK verifies the packages by SHA-256 and Alpine signature.
+`image/alpine-ssh.erofs` is a build artifact you produce; it is not in this repo. To build it, you need Linux with Node 24, Zig 0.16, the zstd CLI, and the [unkernel distro build tools](https://github.com/pithings/unkernel/blob/df6d726/guest/README.md). The patch adds dropbear, bash, and `kw-sshd` to Alpine. The pinned npm package supplies the base kernel used to run Alpine’s package installer, and APK verifies the packages by SHA-256 and Alpine signature.
 
 ```sh
 project=$(pwd)

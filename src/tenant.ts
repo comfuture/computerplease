@@ -22,7 +22,7 @@ export interface ShellOptions {
 	rows: number;
 }
 
-const welcome = "Welcome to your Alpine VM. Your SSH key opens this same persistent disk.\r\n" +
+const welcome = "Welcome to your Alpine VM. Reconnect with the same SSH username to open this same persistent disk.\r\n" +
 	"Try: agent \"create hello.py that prints the date and run it\"  (agent -c continues)\r\n" +
 	"The agent runs on Workers AI outside this VM. No API key needed.\r\n";
 
@@ -171,7 +171,7 @@ CFG
 		cat > /etc/ssl/computerplease-ca.pem <<'CA'
 ${CA_CERT_PEM.trimEnd()}
 CA
-		if ! grep -Fq "MIIBrjCCAVWgAwIBAgIUGQMyd+xMU7qATXLr50L+WS9PnPswCgYIKoZIzj0EAwIw" /etc/ssl/certs/ca-certificates.crt 2>/dev/null; then
+		if ! grep -Fxq "$(sed -n '2p' /etc/ssl/computerplease-ca.pem)" /etc/ssl/certs/ca-certificates.crt 2>/dev/null; then
 			cat /etc/ssl/computerplease-ca.pem >> /etc/ssl/certs/ca-certificates.crt
 		fi
 		chmod 644 /etc/ssl/computerplease-ca.pem

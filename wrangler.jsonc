@@ -1,9 +1,9 @@
 {
-  "name": "computerplease",
+  "name": "computerplease-sandbox",
   "main": "src/index.ts",
-  "workers_dev": true,
+  "workers_dev": false,
   "routes": [
-    { "pattern": "computerplease.dev", "custom_domain": true }
+    { "pattern": "sandbox.changkyun.kim", "custom_domain": true }
   ],
   "compatibility_date": "2026-11-01",
   "compatibility_flags": [
