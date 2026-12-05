@@ -129,6 +129,8 @@ test ! -e {directory}/{other}
 cat /proc/sys/kernel/random/boot_id
 cat {directory}/{username}
 echo peer-marker-absent
+apk info -e curl brotli-libs >/dev/null
+/usr/bin/curl --version
 codex --version
 /opt/codex/codex-resources/bwrap --version
 """
