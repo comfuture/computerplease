@@ -113,7 +113,7 @@ For the local smoke test, set `AUTHORIZED_SSH_KEY` to your test key's public hal
 
 ## Rebuild the Alpine image
 
-`image/alpine-ssh.erofs` is a build artifact you produce; it is not in this repo. To build it, you need Linux with Node 24, Zig 0.16, the zstd CLI, and the [unkernel distro build tools](https://github.com/pithings/unkernel/blob/df6d726/guest/README.md). The patch adds dropbear, bash, and `kw-sshd` to Alpine. The pinned npm package supplies the base kernel used to run Alpine’s package installer, and APK verifies the packages by SHA-256 and Alpine signature.
+`image/alpine-ssh.erofs` is a build artifact you produce; it is not in this repo. To build it, you need Linux with Node 24, Zig 0.16, the zstd CLI, and the [unkernel distro build tools](https://github.com/pithings/unkernel/blob/df6d726/guest/README.md). The guest image includes dropbear, Bash, `kw-sshd`, and native curl with its shared libraries. The image build installs the signed packages offline so the first curl command needs no package download. The pinned npm package supplies the base kernel used to run Alpine’s package installer, and APK verifies the packages by SHA-256 and Alpine signature.
 
 ```sh
 project=$(pwd)
