@@ -15,6 +15,13 @@ export interface Env {
 	ADMIN_TOKEN?: string;
 	AI: Ai;
 	AGENT_MODEL?: string;
+	SWAP_MODE?: string;
+	GUEST_MEMORY_MIB?: string;
+	SWAP_MIB?: string;
+	ZRAM_MIB?: string;
+	ZSWAP_POOL_PERCENT?: string;
+	SWAP_CHUNK_PAGES?: string;
+	SWAP_ROW_CAP?: string;
 }
 
 export default {

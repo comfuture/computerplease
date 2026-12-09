@@ -1,11 +1,13 @@
 import { DurableObject, RpcTarget } from "cloudflare:workers";
 import { BaseDisk, createKernel, type KernelInstance, type Pty, type Subprocess } from "unkernel/web";
+// The stock kernel has CONFIG_SWAP, ZSWAP and ZRAM since unkernel 0.3.0.
 import kernelWasm from "unkernel/unkernel.wasm";
 import emptySeed from "../.local/build/empty.seed";
 import { DataDisk, ioStats } from "./data-disk";
 import { GuestNetwork } from "./network";
 import { CA_CERT_PEM } from "./leaf-cert";
 import { ProgramVolume } from "./program-disk";
+import { SwapDisk, swapStats } from "./swap-disk";
 import { hostBridge, hostCommands, runHostJob, type HostBridge } from "./host";
 import type { Env } from "./index";
 
@@ -30,33 +32,78 @@ const welcome = "Welcome to your Alpine VM. Reconnect with the same SSH username
 // several VM objects in one JS isolate. Keep only capacity metadata here.
 // Each waiter sleeps in its own request context, without sharing I/O or a
 // cross-tenant Promise. Sessions for the same VM share its boot promise.
-let kernelInUse = false;
-const waiters = new Set<symbol>();
+//
+// The slot and the queue are leases, not flags. When the runtime resets an
+// object (CPU or memory limit) its promises never settle and its finally
+// blocks never run, so a plain flag stayed set and blocked every later boot
+// in the isolate for as long as the isolate lived (25+ minutes observed).
+// The owner renews its lease from a timer in its own context; a reset
+// cancels that timer. A waiter that finds the lease silent for leaseMs, and
+// still silent after one more confirmMs wait (giving a live but busy owner's
+// overdue timer the chance to run first), takes the slot over.
+interface KernelSlot { token: symbol; renewed: number; timer?: ReturnType<typeof setInterval> }
+let slot: KernelSlot | undefined;
+const waiters = new Map<symbol, number>(); // ticket -> last poll
+const renewMs = 500, leaseMs = 3_000, confirmMs = 1_000, waiterStaleMs = 2_000;
 
-async function acquireKernel() {
+function liveHead() {
+	const now = Date.now();
+	for (const [ticket, seen] of waiters) {
+		if (now - seen <= waiterStaleMs) return ticket;
+		waiters.delete(ticket); // a waiter whose object was reset mid-wait
+	}
+}
+
+async function reclaimIfStale() {
+	const held = slot;
+	if (!held || Date.now() - held.renewed <= leaseMs) return;
+	const seen = held.renewed;
+	await new Promise(resolve => setTimeout(resolve, confirmMs));
+	if (slot !== held || held.renewed !== seen) return;
+	console.log(`[kernel] reclaiming stale kernel slot (owner silent ${Date.now() - seen}ms)`);
+	slot = undefined;
+	clearInterval(held.timer);
+	// Do not call the old kernel's stop(): its object is gone and stop() never
+	// settles (measured: it hung the reclaiming boot). Booting a new kernel
+	// over it works.
+}
+
+async function acquireKernel(): Promise<KernelSlot> {
+	liveHead();
 	if (waiters.size >= 4) throw new Error("Demo kernel queue full");
 	const ticket = Symbol();
-	waiters.add(ticket);
+	waiters.set(ticket, Date.now());
 	const deadline = Date.now() + 8_000;
 	try {
-		while (kernelInUse || waiters.values().next().value !== ticket) {
+		for (;;) {
+			waiters.set(ticket, Date.now());
+			if (slot) await reclaimIfStale();
+			if (!slot && liveHead() === ticket) break;
 			if (Date.now() >= deadline) throw new Error("Demo kernel busy");
 			await new Promise(resolve => setTimeout(resolve, 100));
 		}
-		kernelInUse = true;
+		const mine: KernelSlot = { token: Symbol(), renewed: Date.now() };
+		mine.timer = setInterval(() => { mine.renewed = Date.now(); }, renewMs);
+		slot = mine;
+		return mine;
 	} finally {
 		waiters.delete(ticket);
 	}
 }
 
+function releaseKernel(mine: KernelSlot) {
+	clearInterval(mine.timer);
+	if (slot === mine) slot = undefined;
+}
+
 async function startMachine(ctx: DurableObjectState, env: Env) {
-	await acquireKernel();
+	const mine = await acquireKernel();
 	try {
 		const vm = await boot(ctx, env);
-		ctx.waitUntil(vm.exited.finally(() => { kernelInUse = false; }));
+		ctx.waitUntil(vm.exited.finally(() => releaseKernel(mine)));
 		return vm;
 	} catch (error) {
-		kernelInUse = false;
+		releaseKernel(mine);
 		throw error;
 	}
 }
@@ -65,6 +112,7 @@ async function startMachine(ctx: DurableObjectState, env: Env) {
 const volumes = new WeakMap<KernelInstance, ProgramVolume>();
 const networks = new WeakMap<KernelInstance, GuestNetwork>();
 const bridges = new WeakMap<KernelInstance, HostBridge>();
+const swaps = new WeakMap<KernelInstance, SwapDisk>();
 
 // Boot phase marks. Workers' clock advances only across I/O, so CPU-bound
 // phases read as zero here; wall-clock totals come from the SSH client.
@@ -72,7 +120,48 @@ function mark(t0: number, name: string) {
 	console.log(`[boot] ${name} +${Date.now() - t0}ms ${JSON.stringify(ioStats)}`);
 }
 
+/**
+ * Guest memory and swap (swap-disk.ts). SWAP_MODE:
+ * - "none": no swap (the launch configuration)
+ * - "zram": compressed swap in guest RAM only, no SQLite writes
+ * - "sqlite": swap on /dev/wdd, rows in this object's SQLite
+ * - "zswap": "sqlite" behind zswap, a compressed in-RAM cache that writes
+ *   only pages it cannot keep (or that compress badly) to SQLite
+ */
+export function memoryConfig(env: Env) {
+	const mode = (env.SWAP_MODE ?? "sqlite") as "none" | "zram" | "sqlite" | "zswap";
+	return {
+		mode,
+		memoryMiB: Number(env.GUEST_MEMORY_MIB ?? 64),
+		swapMiB: mode === "sqlite" || mode === "zswap" ? Number(env.SWAP_MIB ?? 128) : 0,
+		zramMiB: mode === "zram" ? Number(env.ZRAM_MIB ?? 48) : 0,
+		zswapPoolPercent: Number(env.ZSWAP_POOL_PERCENT ?? 25),
+		swapChunkPages: Number(env.SWAP_CHUNK_PAGES ?? 16),
+		// Billed SQLite rows one boot may write to swap (~$0.20 at $1/M).
+		swapRowCap: Number(env.SWAP_ROW_CAP ?? 200_000),
+	};
+}
+
+function swapSetup(cfg: ReturnType<typeof memoryConfig>) {
+	const lines: string[] = [];
+	if (cfg.mode === "zram") lines.push(
+		`echo lz4 > /sys/block/zram0/comp_algorithm`,
+		`echo ${cfg.zramMiB}M > /sys/block/zram0/disksize`,
+		`mkswap /dev/zram0 >/dev/null`,
+		`swapon -p 10 /dev/zram0`,
+	);
+	if (cfg.mode === "zswap") lines.push(
+		`echo lz4 > /sys/module/zswap/parameters/compressor`,
+		`echo ${cfg.zswapPoolPercent} > /sys/module/zswap/parameters/max_pool_percent`,
+		`echo Y > /sys/module/zswap/parameters/enabled`,
+	);
+	if (cfg.swapMiB) lines.push(`mkswap /dev/wdd >/dev/null`, `swapon /dev/wdd`);
+	// Never fatal: a kernel without CONFIG_SWAP still boots, just without swap.
+	return lines.length ? `( set -e; ${lines.join("; ")} ) || echo "swap setup failed" >&2` : "";
+}
+
 async function boot(ctx: DurableObjectState, env: Env) {
+	const cfg = memoryConfig(env);
 	const assets = env.ASSETS;
 	const storage = ctx.storage;
 	const t0 = Date.now();
@@ -87,22 +176,54 @@ async function boot(ctx: DurableObjectState, env: Env) {
 	mark(t0, `program volume ready (${fetched} chunks fetched)`);
 	let net: GuestNetwork | undefined;
 	const host = hostBridge(ctx, env);
+	// A boot with SQLite swap recreates the table (SwapDisk). Without it, drop
+	// what an object that was reset mid-run left behind: that run never reached
+	// the cleanup in #stopIfEmpty, and the rows would stay stored and billed.
+	if (!cfg.swapMiB) SwapDisk.drop(storage.sql);
 	// Local workerd occasionally leaves a cold guest without a responsive
 	// kwtty service. Retry only this idempotent setup, before accepting the
 	// user's command. Stop the old writer before reopening its disk.
 	for (let attempt = 1; ; attempt++) {
+		let current: KernelInstance | undefined;
+		const tenant = `tenant=${ctx.id.toString()}`;
+		const swap = cfg.swapMiB ? new SwapDisk(storage, cfg.swapMiB * 1024 * 1024, cfg.swapChunkPages, {
+			cap: cfg.swapRowCap,
+			hardCap: Math.ceil(cfg.swapRowCap * 1.5),
+			// Turn swap off. swapoff reads every swapped page back; when they no
+			// longer fit in RAM it fails (or the guest OOM-kills), and the hard
+			// cap below still bounds what this boot can write.
+			onCap() {
+				console.log(`[swap] swap-cap-exceeded ${tenant} rows=${swapStats.rowsWritten} cap=${cfg.swapRowCap} action=swapoff`);
+				const vm = current;
+				if (!vm) return;
+				ctx.waitUntil(vm.exec("/bin/sh", ["-c", "swapoff /dev/wdd"], { user: "root", timeout: 60_000 }).then(
+					r => console.log(`[swap] swap-cap swapoff ${tenant} exit=${r.exitCode}`),
+					e => console.log(`[swap] swap-cap swapoff ${tenant} error=${String(e?.message ?? e)}`),
+				));
+			},
+			onHardCap() {
+				console.log(`[swap] swap-cap-exceeded ${tenant} rows=${swapStats.rowsWritten} hardCap=${Math.ceil(cfg.swapRowCap * 1.5)} action=stop`);
+				// Stop it properly rather than ctx.abort(): an abort leaves the kernel
+				// slot to the lease timeout (acquireKernel) instead of freeing it now.
+				// SwapDisk stores nothing more from here on; the guest is going away.
+				const vm = current;
+				if (vm) ctx.waitUntil(vm.stop().catch(() => {}));
+			},
+		}) : undefined;
 		const vm = await programs.drive(createKernel({
-			kernel: kernelWasm, jit: false, memoryMiB: 64, memoryFallbackMiB: [],
+			kernel: kernelWasm, jit: false, memoryMiB: cfg.memoryMiB, memoryFallbackMiB: [],
 			distro: new BaseDisk({ size: base.length, read: (at, n) => base.subarray(at, at + n) }),
-			disks: [disk, programs.disk],
+			disks: swap ? [disk, programs.disk, swap] : [disk, programs.disk],
 			net: (net = new GuestNetwork(env.MITM_CA_KEY)),
 			commands: host.commands(hostCommands),
 		}));
+		current = vm;
 		mark(t0, "kernel created");
 		const controller = new AbortController();
 		const timeout = setTimeout(() => controller.abort(), 5000);
 		try {
-			await programs.drive(provision(vm, controller.signal));
+			await programs.drive(provision(vm, controller.signal, swapSetup(cfg)));
+			if (swap) swaps.set(vm, swap);
 			mark(t0, "guest provisioned");
 			volumes.set(vm, programs);
 			if (net) networks.set(vm, net);
@@ -118,7 +239,7 @@ async function boot(ctx: DurableObjectState, env: Env) {
 	}
 }
 
-async function provision(vm: KernelInstance, signal: AbortSignal) {
+async function provision(vm: KernelInstance, signal: AbortSignal, swapLines = "") {
 	const result = await vm.exec("/bin/sh", ["-ec", `
 		grep -qx 'upper=data' /run/kw-base
 		mount -o remount,sync /data
@@ -175,6 +296,7 @@ CA
 			cat /etc/ssl/computerplease-ca.pem >> /etc/ssl/certs/ca-certificates.crt
 		fi
 		chmod 644 /etc/ssl/computerplease-ca.pem
+		${swapLines}
 	`], { user: "root", signal, timeout: 5500 });
 	if (result.exitCode !== 0) throw new Error("Persistent guest setup failed");
 }
@@ -323,7 +445,11 @@ export class VM extends DurableObject<Env> {
 		// Hold new opens until this writer has finished and SQLite is durable.
 		this.#stopping = (async () => {
 			const vm = await guest;
+			const swap = swaps.get(vm);
+			if (swap) console.log(`[swap] at stop ${JSON.stringify({ ...swapStats, ...swap.usage() })}`);
 			await vm.stop();
+			// Swap pages mean nothing once the kernel is gone. Free their storage.
+			if (swap) SwapDisk.drop(this.ctx.storage.sql);
 			await this.ctx.storage.sync();
 		})().finally(() => { this.#stopping = undefined; });
 		this.ctx.waitUntil(this.#stopping);
