@@ -10,6 +10,19 @@
     "no_handle_cross_request_promise_resolution"
   ],
   "ai": { "binding": "AI" },
+  // Workers Paid maximum (5 min CPU per invocation). A guest session is one
+  // long VM.open invocation, so the 30 s default killed pip-sized jobs.
+  "limits": { "cpu_ms": 300000 },
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
+  // Guest swap (src/swap-disk.ts). Roll back swap
+  // alone with SWAP_MODE "none" and a redeploy.
+  "vars": {
+    "SWAP_MODE": "sqlite",
+    "GUEST_MEMORY_MIB": "64",
+    "SWAP_MIB": "128",
+    "SWAP_CHUNK_PAGES": "16",
+    "SWAP_ROW_CAP": "200000"
+  },
   "define": {
     "import.meta.url": "\"file:///unkernel/index.js\""
   },
