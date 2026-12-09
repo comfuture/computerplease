@@ -176,6 +176,10 @@ async function boot(ctx: DurableObjectState, env: Env) {
 	mark(t0, `program volume ready (${fetched} chunks fetched)`);
 	let net: GuestNetwork | undefined;
 	const host = hostBridge(ctx, env);
+	// A boot with SQLite swap recreates the table (SwapDisk). Without it, drop
+	// what an object that was reset mid-run left behind: that run never reached
+	// the cleanup in #stopIfEmpty, and the rows would stay stored and billed.
+	if (!cfg.swapMiB) SwapDisk.drop(storage.sql);
 	// Local workerd occasionally leaves a cold guest without a responsive
 	// kwtty service. Retry only this idempotent setup, before accepting the
 	// user's command. Stop the old writer before reopening its disk.
